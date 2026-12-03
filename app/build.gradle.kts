@@ -23,7 +23,8 @@ android {
         jvmTarget = "17"
     }
 
-    dependencies {
-        implementation("com.github.reubennguyen224:Lame-Wrapper-Android:1.0.5")
-    }
+}
+
+dependencies {
+    implementation("com.github.reubennguyen224:Lame-Wrapper-Android:1.0.5")
 }
