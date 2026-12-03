@@ -2,10 +2,6 @@ package com.voicem4aconverter
 
 import android.app.Activity
 import android.content.Intent
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -22,9 +18,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.concurrent.thread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import io.auxo.ame.Mp3Encoder
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
@@ -33,7 +30,7 @@ class MainActivity : Activity() {
     private var selectedUri: Uri? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pickWav = 10
-    private val saveM4a = 11
+    private val saveMp3 = 11
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,13 +40,13 @@ class MainActivity : Activity() {
             setPadding(28, 48, 28, 28)
         }
         val heading = TextView(this).apply {
-            text = "Voice M4A Converter"
+            text = "Voice MP3 Converter"
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "Convert WAV audio into M4A (AAC) directly on your phone."
+            text = "Convert WAV audio into MP3 directly on your phone."
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding(0, 14, 0, 26)
@@ -59,7 +56,7 @@ class MainActivity : Activity() {
             setOnClickListener { chooseWav() }
         }
         convertButton = Button(this).apply {
-            text = "2. Convert to M4A"
+            text = "2. Convert to MP3"
             isEnabled = false
             setOnClickListener { createOutput() }
         }
@@ -88,8 +85,8 @@ class MainActivity : Activity() {
     private fun createOutput() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "audio/mp4"
-            putExtra(Intent.EXTRA_TITLE, "converted_audio.m4a")
+            type = "audio/mpeg"
+            putExtra(Intent.EXTRA_TITLE, "converted_audio.mp3")
         }
         startActivityForResult(intent, saveM4a)
     }
@@ -102,25 +99,28 @@ class MainActivity : Activity() {
             selectedUri = data.data
             convertButton.isEnabled = true
             status.text = "WAV selected. Tap Convert to M4A."
-        } else if (requestCode == saveM4a) {
+        } else if (requestCode == saveMp3) {
             val inputUri = selectedUri ?: return
             val outputUri = data.data ?: return
             setBusy(true, "Converting audio… Please keep the app open.")
             thread {
                 try {
-                    val temp = File(cacheDir, "voice_m4a_output.mp4")
+                    val temp = File(cacheDir, "voice_mp3_output.mp3")
                     contentResolver.openInputStream(inputUri).use { source ->
                         requireNotNull(source) { "Could not open the selected WAV file." }
-                        encodeWavToAac(source, temp)
+                        source.copyTo(temp.outputStream())
                     }
                     contentResolver.openOutputStream(outputUri, "w").use { destination ->
                         requireNotNull(destination) { "Could not create the output file." }
-                        FileInputStream(temp).use { it.copyTo(destination) }
+                        encodeWavToMp3(temp, File(cacheDir, "encoded_voice.mp3"))
+                        val encoded = File(cacheDir, "encoded_voice.mp3")
+                        FileInputStream(encoded).use { it.copyTo(destination) }
+                        encoded.delete()
                     }
                     temp.delete()
                     mainHandler.post {
-                        setBusy(false, "Conversion complete! Your M4A file has been saved.")
-                        Toast.makeText(this, "M4A saved successfully", Toast.LENGTH_LONG).show()
+                        setBusy(false, "Conversion complete! Your MP3 file has been saved.")
+                        Toast.makeText(this, "MP3 saved successfully", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     mainHandler.post {
@@ -244,95 +244,29 @@ class MainActivity : Activity() {
         return samples * 2
     }
 
-    private fun encodeWavToAac(source: InputStream, output: File) {
-        val input = BufferedInputStream(source, 64 * 1024)
-        val wav = parseWav(input)
-        val format = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_AAC, wav.sampleRate, wav.channels
-        ).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 128000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
-        }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        var muxer: MediaMuxer? = null
-        var muxerStarted = false
+    private fun encodeWavToMp3(inputWav: File, outputMp3: File) {
+        val finished = CountDownLatch(1)
+        var failed = false
         try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
-            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val info = MediaCodec.BufferInfo()
-            val frameBytes = wav.frameBytes
-            val raw = ByteArray(2048 * frameBytes)
-            var remaining = wav.dataBytes
-            var totalFrames = 0L
-            var inputDone = false
-            var outputDone = false
-
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inputIndex = encoder.dequeueInputBuffer(10000)
-                    if (inputIndex >= 0) {
-                        val codecBuffer = encoder.getInputBuffer(inputIndex)!!
-                        codecBuffer.clear()
-                        val maxFrames = minOf(2048, codecBuffer.remaining() / (wav.channels * 2))
-                        val maxRaw = maxFrames * frameBytes
-                        var got = 0
-                        val wanted = minOf(maxRaw.toLong(), remaining).toInt()
-                        while (got < wanted) {
-                            val n = input.read(raw, got, wanted - got)
-                            if (n < 0) break
-                            got += n
-                        }
-                        got -= got % frameBytes
-                        val samples = got / wav.bytesPerSample
-                        val pcmBuffer = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN)
-                        pcmTo16(raw, samples, wav.bitsPerSample, pcmBuffer)
-                        pcmBuffer.flip()
-                        codecBuffer.put(pcmBuffer)
-                        val frames = got / frameBytes
-                        remaining -= got
-                        val pts = totalFrames * 1_000_000L / wav.sampleRate
-                        totalFrames += frames
-                        val isLast = remaining <= 0 || got == 0
-                        encoder.queueInputBuffer(
-                            inputIndex, 0, pcmBuffer.limit(), pts,
-                            if (isLast) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
-                        )
-                        if (isLast) inputDone = true
+            Mp3Encoder.encode(
+                inputWav.absolutePath,
+                outputMp3.absolutePath,
+                object : Mp3Encoder.Callback {
+                    override fun onStart() {}
+                    override fun onProgress(total: Int, current: Int) {}
+                    override fun onComplete() { finished.countDown() }
+                    override fun onError() {
+                        failed = true
+                        finished.countDown()
                     }
                 }
-
-                val outputIndex = encoder.dequeueOutputBuffer(info, 10000)
-                when {
-                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val newFormat = encoder.outputFormat
-                        val track = muxer.addTrack(newFormat)
-                        muxer.start()
-                        muxerStarted = true
-                    }
-                    outputIndex >= 0 -> {
-                        val encoded = encoder.getOutputBuffer(outputIndex)
-                        if (encoded != null && info.size > 0 && muxerStarted) {
-                            encoded.position(info.offset)
-                            encoded.limit(info.offset + info.size)
-                            muxer.writeSampleData(0, encoded, info)
-                        }
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            outputDone = true
-                        }
-                        encoder.releaseOutputBuffer(outputIndex, false)
-                    }
-                }
+            )
+            check(finished.await(10, TimeUnit.MINUTES)) { "MP3 conversion timed out." }
+            check(!failed && outputMp3.exists() && outputMp3.length() > 0) {
+                "MP3 encoder could not convert this WAV file."
             }
-            check(muxerStarted) { "The phone could not initialize AAC audio encoding." }
         } finally {
-            try { encoder.stop() } catch (_: Exception) {}
-            encoder.release()
-            if (muxerStarted) {
-                try { muxer?.stop() } catch (_: Exception) {}
-            }
-            muxer?.release()
+            inputWav.delete()
         }
     }
 }
