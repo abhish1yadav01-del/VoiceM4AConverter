@@ -3,7 +3,7 @@
     <application
         tools:replace="android:allowBackup,android:label"
         android:allowBackup="false"
-        android:label="Voice MP3 Converter"
+        android:label="Video Audio Extractor"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
         <activity
