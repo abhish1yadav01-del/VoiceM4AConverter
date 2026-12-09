@@ -317,13 +317,47 @@ class MainActivity : Activity() {
                                         val converted = ByteArray(chunk.size * 2)
                                         var p = 0
                                         for (b in chunk) {
-                                            val s = ((b.toInt() and 0xff) - 128) shl 8
-                                            converted[p++] = (s and 0xff).toByte()
-                                            converted[p++] = ((s shr 8) and 0xff).toByte()
+                                            val sample = ((b.toInt() and 0xff) - 128) shl 8
+                                            converted[p++] = (sample and 0xff).toByte()
+                                            converted[p++] = ((sample shr 8) and 0xff).toByte()
                                         }
                                         out.write(converted)
                                     }
-                                    else -> out.write(chunk)
+                                    AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                                        require(chunk.size % 3 == 0) { "Invalid packed 24-bit PCM frame." }
+                                        val converted = ByteArray((chunk.size / 3) * 2)
+                                        var src = 0
+                                        var dst = 0
+                                        while (src + 2 < chunk.size) {
+                                            val sample = (chunk[src].toInt() and 255) or
+                                                ((chunk[src + 1].toInt() and 255) shl 8) or
+                                                (chunk[src + 2].toInt() shl 16)
+                                            val s16 = (sample shr 8) and 0xffff
+                                            converted[dst++] = (s16 and 255).toByte()
+                                            converted[dst++] = ((s16 shr 8) and 255).toByte()
+                                            src += 3
+                                        }
+                                        out.write(converted)
+                                    }
+                                    AudioFormat.ENCODING_PCM_32BIT -> {
+                                        require(chunk.size % 4 == 0) { "Invalid 32-bit PCM frame." }
+                                        val converted = ByteArray((chunk.size / 4) * 2)
+                                        var src = 0
+                                        var dst = 0
+                                        while (src + 3 < chunk.size) {
+                                            val sample = (chunk[src].toInt() and 255) or
+                                                ((chunk[src + 1].toInt() and 255) shl 8) or
+                                                ((chunk[src + 2].toInt() and 255) shl 16) or
+                                                (chunk[src + 3].toInt() shl 24)
+                                            val s16 = (sample shr 16) and 0xffff
+                                            converted[dst++] = (s16 and 255).toByte()
+                                            converted[dst++] = ((s16 shr 8) and 255).toByte()
+                                            src += 4
+                                        }
+                                        out.write(converted)
+                                    }
+                                    AudioFormat.ENCODING_PCM_16BIT -> out.write(chunk)
+                                    else -> throw IllegalArgumentException("This device returned an unsupported PCM audio format ($pcmEncoding).")
                                 }
                             }
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
